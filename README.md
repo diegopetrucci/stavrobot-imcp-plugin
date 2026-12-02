@@ -7,14 +7,19 @@ group agent.
 
 ## Services
 
-When enabled in iMCP (1.8.2+) and allowlisted on the bridge:
+When enabled in iMCP (1.8.2+ minimum; documented through 1.9.0) and allowlisted on the bridge:
 
 - Calendar (including `events_update`), Contacts, Reminders (update/delete,
-  list create/rename/delete, recurrence)
+  list create/rename/delete, recurrence, today/upcoming/overdue views, batch)
 - Messages (attachments, `chatId`, `messages_attachment_read`), Phone calls,
   Voicemail
-- Mail (read-only search/read plus `mail_compose` draft), Notes, Voice Memos
-- Music, Home (HomeKit; requires the self-signed iMCP Helper)
+- Mail (read-only search/read plus `mail_compose` draft), Notes (create,
+  tags), Voice Memos
+- Photos (albums, fetch, image fetch, contact sheet, picker)
+- Files (folders chosen in iMCP Settings; writes need iMCP's "Allow tools
+  that make changes", off by default)
+- Music (including playlists), Home (HomeKit; requires the self-signed iMCP
+  Helper)
 - Location, Maps, Weather, Shortcuts, Capture (camera, audio, screenshot),
   Utilities
 
@@ -116,7 +121,7 @@ iMCP app (>=1.8.2; macOS permissions and manual client approval)
   bundled `imcp-server` through the official MCP SDK stdio client. The bridge
   HTTP request/response contract is unchanged; see
   [`bridge/README.md`](bridge/README.md) for its contract and lifecycle.
-- The bundled stdio entrypoint is supported only by iMCP **1.8.2 or newer**.
+- The bundled stdio entrypoint is supported only by iMCP **1.8.2 or newer** (documented through 1.9.0). iMCP 1.9.0 can trust clients by code signature, but it doesn't verify interpreter clients such as python, so the bridge still connects through approval plus the client credential file.
   Do not substitute network discovery or a manually selected TCP port.
 - The plugin tools are `imcp_list_tools` and `imcp_call`. Host-only source is
   co-located under `bridge/`, `stavrobot_imcp/`, and `scripts/`; it is not part

@@ -1,10 +1,10 @@
 # iMCP tools
 
-**Source-derived from upstream iMCP tag `1.8.3`** (commit `6284060d73a5`), generated on **2026-11-11** from the Swift service tool definitions in a read-only clone of `github.com/mattt/iMCP`. On 2026-11-11 the 50 tools exposed by the operator's installed 1.8.3 were verified against a live probe (names, descriptions, and schemas match after this correction). The Home (requires iMCP Helper), Voicemail, and Voice Memos tools were not exposed on that Mac and remain source-derived only.
+**Source-derived from upstream iMCP tag `1.9.0`** (commit `3b90a2860b8f`), generated on **2026-12-02** from the Swift service tool definitions in a read-only clone of `github.com/mattt/iMCP`. This list has not yet been live-verified against an installed iMCP 1.9.0. The earlier 1.8.3 refresh was checked on 2026-11-11 by a live probe of the 50 tools exposed by the operator's installed 1.8.3, whose names, descriptions, and schemas matched the source-derived list after one correction; that probe does not cover the tools added in 1.9.0. The Home tools (which require iMCP Helper; `Shared/Home/HomeTools.swift` is unchanged between 1.8.3 and 1.9.0), Voicemail, and Voice Memos tools were not exposed on that Mac and remain source-derived only.
 
 Supported deployments require iMCP **>=1.8.2** and use the bundled `imcp-server` over stdio. Before changing an allowlist, refresh or verify this list by running `scripts/probe_imcp.py` against the installed app: the live `tools/list` is authoritative. In particular, Voicemail is only exposed on macOS versions where upstream's `VoicemailService.isSupported` is true, Weather only in builds with WeatherKit available, and Home only when the iMCP Helper is paired; any service the operator has not enabled is absent from a live listing.
 
-Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Location, Mail, Maps, Messages, Music, Notes, Phone, Reminders, Shortcuts, Utilities, Voicemail, Voice Memos, and Weather. Only tool names, descriptions, and input schemas are recorded (tool annotations are omitted); no tool was invoked and no tool result or personal data was captured. Schemas are rendered as JSON with sorted keys from the upstream JSONSchema definitions; enum values and numeric defaults that upstream derives from Swift enums or constants are expanded. Tools are listed alphabetically by name; tier guidance is in `DEPLOY.md` §2.1.
+Scope of this document: 118 tools across Calendar, Capture, Contacts, Files, Home, Location, Mail, Maps, Messages, Music, Notes, Phone, Photos, Reminders, Shortcuts, Utilities, Voicemail, Voice Memos, and Weather. Only tool names, descriptions, and input schemas are recorded (tool annotations are omitted); no tool was invoked and no tool result or personal data was captured. Schemas are rendered as JSON with sorted keys from the upstream JSONSchema definitions; enum values and numeric defaults that upstream derives from Swift enums or constants are expanded. Tools are listed alphabetically by name; tier guidance is in `DEPLOY.md` §2.1.
 
 ```json
 [
@@ -710,6 +710,11 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
         "email": {
           "description": "Email address to search for",
           "type": "string"
+        },
+        "limit": {
+          "description": "Maximum number of contacts to return. Returns every match by default.",
+          "minimum": 1,
+          "type": "integer"
         },
         "name": {
           "description": "Name to search for",
@@ -1430,6 +1435,274 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
     "name": "events_update"
   },
   {
+    "description": "Add text to the end of a file, up to 1048576 bytes per call. It never changes what is already in the file. Allowed only while \"Allow tools that make changes\" in iMCP's Files settings is on.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "description": "The text to add",
+          "type": "string"
+        },
+        "createIfMissing": {
+          "default": false,
+          "description": "Create the file if it doesn't exist",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "The shared folder's name, then the path inside it, such as \"Documents/Taxes/2025.pdf\". Shared folders are listed by files_roots",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ],
+      "type": "object"
+    },
+    "name": "files_append"
+  },
+  {
+    "description": "List the files and folders directly inside a folder, sorted by name, a page at a time. Hidden files (names that start with a dot) are left out unless includeHidden is true. The result has nextOffset when there are more entries: pass it as offset to get them.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "glob": {
+          "description": "Only names that match this pattern, ignoring case, such as \"*.md\"",
+          "type": "string"
+        },
+        "includeHidden": {
+          "default": false,
+          "description": "Include hidden files",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 100,
+          "description": "Entries per page",
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Entries to skip, from nextOffset",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The shared folder's name, then the path inside it, such as \"Documents/Taxes/2025.pdf\". Shared folders are listed by files_roots",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "files_list"
+  },
+  {
+    "description": "Create a folder, and the folders above it that don't exist yet. It does nothing if the folder already exists. Allowed only while \"Allow tools that make changes\" in iMCP's Files settings is on.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "The shared folder's name, then the path inside it, such as \"Documents/Taxes/2025.pdf\". Shared folders are listed by files_roots",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "files_mkdir"
+  },
+  {
+    "description": "Move or rename a file or folder. Both paths must be in shared folders, the folder that holds the destination must exist, and the destination must not. A symbolic link is moved itself. Allowed only while \"Allow tools that make changes\" in iMCP's Files settings is on.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "description": "The shared folder's name, then the path inside it, such as \"Documents/Taxes/2025.pdf\". Shared folders are listed by files_roots",
+          "type": "string"
+        },
+        "to": {
+          "description": "The new path, written the same way",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "name": "files_move"
+  },
+  {
+    "description": "Read a file. Text comes back as text, decoded from UTF-8, UTF-16, or Windows text, up to maxBytes at a time: when truncated is true, pass nextOffset as offset for the next part. A binary file comes back as base64 if it is no larger than 262144 bytes, and is refused otherwise unless format is \"base64\", which returns it in pieces of up to 262144 bytes.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "default": "auto",
+          "description": "auto reads text as text and binary as base64; text refuses a binary file; base64 returns the raw bytes",
+          "enum": [
+            "auto",
+            "text",
+            "base64"
+          ],
+          "type": "string"
+        },
+        "maxBytes": {
+          "default": 262144,
+          "description": "The most bytes to read in this call",
+          "maximum": 1048576,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "The byte to start at, from nextOffset of a truncated read",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The shared folder's name, then the path inside it, such as \"Documents/Taxes/2025.pdf\". Shared folders are listed by files_roots",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "files_read"
+  },
+  {
+    "description": "List the folders that the person shared with iMCP, and whether each can be used. Every other Files tool takes a path that starts with one of these names. Also says whether changing files is allowed (\"Allow tools that make changes\" in Files settings).",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "name": "files_roots"
+  },
+  {
+    "description": "Search the shared folders for files by name, and optionally for text inside them. A name with * ? or [ is a glob; any other name matches a part of the file name. Content is searched in text files up to 2097152 bytes, ignoring case, and each match is a line. The search stops at limit matches or when its time budget ends, and the result says if either happened. Hidden files are left out unless includeHidden is true.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "description": "Text to find inside files",
+          "type": "string"
+        },
+        "includeHidden": {
+          "default": false,
+          "description": "Include hidden files and folders",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 50,
+          "description": "The most matches to return",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "name": {
+          "description": "A glob, or part of a file name, such as \"*.swift\" or \"invoice\"",
+          "type": "string"
+        },
+        "path": {
+          "description": "Where to search: a shared folder or a folder inside one. Leave it out to search every shared folder",
+          "type": "string"
+        },
+        "timeBudgetSeconds": {
+          "default": 10,
+          "description": "How long to search before stopping",
+          "maximum": 30,
+          "minimum": 1,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "name": "files_search"
+  },
+  {
+    "description": "Describe a file or folder: its type, size, and dates. The modified date is what files_write takes as expectedModified; includeHash adds the SHA-256 that it takes as expectedSha256.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "includeHash": {
+          "default": false,
+          "description": "Include the SHA-256 of a file's content, for files up to 67108864 bytes",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "The shared folder's name, then the path inside it, such as \"Documents/Taxes/2025.pdf\". Shared folders are listed by files_roots",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "files_stat"
+  },
+  {
+    "description": "Move a file or folder to the Trash, where the person can put it back. iMCP never deletes anything for good. A symbolic link is trashed itself. Allowed only while \"Allow tools that make changes\" in iMCP's Files settings is on.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "description": "The shared folder's name, then the path inside it, such as \"Documents/Taxes/2025.pdf\". Shared folders are listed by files_roots",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "files_trash"
+  },
+  {
+    "description": "Write a text file, up to 1048576 bytes, in UTF-8. A new file is created in a folder that exists. A file that already exists is replaced only if you pass expectedModified or expectedSha256 from files_stat or files_read and the file still matches, or pass overwrite true; a replaced file doesn't go to the Trash. Allowed only while \"Allow tools that make changes\" in iMCP's Files settings is on.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "description": "The text to write",
+          "type": "string"
+        },
+        "expectedModified": {
+          "description": "The file's modified date as you read it. The write is refused if the file has changed since",
+          "type": "string"
+        },
+        "expectedSha256": {
+          "description": "The SHA-256 of the file's content as you read it. The write is refused if the file has changed since",
+          "type": "string"
+        },
+        "overwrite": {
+          "default": false,
+          "description": "Replace the file if it exists, whatever it contains now",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "The shared folder's name, then the path inside it, such as \"Documents/Taxes/2025.pdf\". Shared folders are listed by files_roots",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ],
+      "type": "object"
+    },
+    "name": "files_write"
+  },
+  {
     "description": "Export rooms, zones, accessories, services, characteristic metadata, scenes, and exposed automations.",
     "inputSchema": {
       "additionalProperties": false,
@@ -1917,6 +2190,12 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "limit": {
+          "default": 30,
+          "description": "Maximum results to return",
+          "minimum": 1,
+          "type": "integer"
+        },
         "query": {
           "description": "Search text (place name, address, etc.)",
           "type": "string"
@@ -2113,10 +2392,151 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
     "name": "music_now_playing"
   },
   {
-    "description": "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, and dates. Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+    "description": "Get the tracks of a playlist in the user's Music library, in playlist order, one page at a time. The result includes the playlist's total track count and nextOffset; pass nextOffset as offset to get the next page, until it is null.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "id": {
+          "description": "The playlist's ID, from music_playlists_list",
+          "type": "string"
+        },
+        "limit": {
+          "default": 100,
+          "description": "Maximum number of tracks to return",
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "default": 0,
+          "description": "Number of tracks to skip from the start of the playlist",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "music_playlist_tracks"
+  },
+  {
+    "description": "List the playlists in the user's Music library, with each playlist's ID, kind, and number of tracks. Pass an ID to music_playlist_tracks to read a playlist's tracks.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "name": "music_playlists_list"
+  },
+  {
+    "description": "List the accounts in the Notes app, such as iCloud and On My Mac, with how many folders and notes each holds. Notes in Recently Deleted are counted apart.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "name": "notes_accounts"
+  },
+  {
+    "description": "List the attachments of a note in the Notes app, such as images, drawings, tables, PDFs, and link cards, with each one's name, kind, type, and size in bytes. Returns what Notes records about them, not the files' contents. Notes locked with a password can't be read.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The note @id, as returned by notes_fetch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "notes_attachments"
+  },
+  {
+    "description": "Create a note in the Notes app. The title becomes the note's first line, and the body follows it. The note goes in the account's default folder unless a folder is given. Creating a note never changes existing notes. The result's identifier, when present, is the note's id for the read tools; scriptIdentifier is the Notes scripting id and can't be passed to them. Notes keeps less than Markdown can say: a link becomes its text followed by its address, a checklist becomes bullets that start with ☐ or ☑, and a numbered list becomes lines that start with their numbers. Available only while \"Allow tools that make changes\" is on for Notes in iMCP's settings.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "description": "The name of the account that holds the folder, such as iCloud. Leave it out for the default account",
+          "type": "string"
+        },
+        "body": {
+          "description": "The note's contents, written in the given format, up to 200000 characters. Leave it out for a note with only a title",
+          "type": "string"
+        },
+        "createMissingFolders": {
+          "default": false,
+          "description": "Create the folders of the path that don't exist. Without this, a folder that doesn't exist is an error",
+          "type": "boolean"
+        },
+        "folder": {
+          "description": "The folder for the note, written as Parent/Child for a folder inside another. Folder names can't contain \"/\". Leave it out for the account's default folder",
+          "type": "string"
+        },
+        "format": {
+          "default": "plaintext",
+          "description": "How the body is written: plaintext shows it as written, and markdown converts it",
+          "enum": [
+            "plaintext",
+            "markdown"
+          ],
+          "type": "string"
+        },
+        "title": {
+          "description": "The note's title, on one line, up to 250 characters",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title"
+      ],
+      "type": "object"
+    },
+    "name": "notes_create"
+  },
+  {
+    "description": "Create a folder in the Notes app, at the top level of an account or inside a folder that exists. It is an error if the parent already has a folder with that name. The result's identifier, when present, is the folder's id for the read tools; scriptIdentifier is the Notes scripting id and can't be passed to them. Available only while \"Allow tools that make changes\" is on for Notes in iMCP's settings.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "account": {
+          "description": "The name of the account that holds the folder, such as iCloud. Leave it out for the default account",
+          "type": "string"
+        },
+        "name": {
+          "description": "The new folder's name, up to 200 characters, without \"/\"",
+          "type": "string"
+        },
+        "parent": {
+          "description": "The folder that holds the new one, written as Parent/Child for a folder inside another. It must exist. Leave it out for the top level of the account",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "notes_create_folder"
+  },
+  {
+    "description": "Fetch notes from the Notes app, most recently edited first, with each note's title, preview, folder, dates, tags (keywords), and the notes it links to (linkedNotes). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Filter by text, folder, edit or creation dates, tags, pinned or locked state, word counts, and what a note contains (checklists, tables, links, attachments). Use notes_read for a note's full contents. Notes in Recently Deleted are left out unless that folder is requested or includeRecentlyDeleted is true. When more notes may match, the result has a nextCursor; pass it as cursor, with the same filters, to continue.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "createdEnd": {
+          "description": "End of the range of dates the notes were created (exclusive). If timezone is omitted, local time is assumed. A date-only value includes that whole day.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "createdStart": {
+          "description": "Start of the range of dates the notes were created (inclusive). If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+          "format": "date-time",
+          "type": "string"
+        },
         "cursor": {
           "description": "The nextCursor of a previous result, to fetch the notes after it",
           "type": "string"
@@ -2130,12 +2550,54 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
           "description": "Name or @id of a folder, as returned by notes_folders. Fetches only the notes directly in that folder",
           "type": "string"
         },
+        "has": {
+          "description": "What the notes must all contain. attachment is any image, table, drawing, file, or link card; link is a link in the text or a link card; scan is a scanned document. Reads the contents of each candidate note",
+          "items": {
+            "enum": [
+              "attachment",
+              "checklist",
+              "table",
+              "link",
+              "drawing",
+              "image",
+              "pdf",
+              "audio",
+              "video",
+              "scan"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "includeRecentlyDeleted": {
+          "default": false,
+          "description": "Include notes in Recently Deleted when no folder is given. Ignored when folder is set",
+          "type": "boolean"
+        },
         "limit": {
           "default": 30,
           "description": "Maximum notes to return",
           "maximum": 100,
           "minimum": 1,
           "type": "integer"
+        },
+        "locked": {
+          "description": "Only notes locked with a password when true, only notes that are not locked when false",
+          "type": "boolean"
+        },
+        "maxWords": {
+          "description": "Most words in a note's contents. Reads the contents of each candidate note",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minWords": {
+          "description": "Fewest words in a note's contents. Reads the contents of each candidate note",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pinned": {
+          "description": "Only pinned notes when true, only notes that are not pinned when false",
+          "type": "boolean"
         },
         "query": {
           "description": "Text to search for in note titles and contents, including tags, tables, and text recognized in images (case-insensitive)",
@@ -2145,6 +2607,13 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
           "description": "Start of the range of dates the notes were last edited (inclusive). If timezone is omitted, local time is assumed. Date-only uses local midnight.",
           "format": "date-time",
           "type": "string"
+        },
+        "tag": {
+          "description": "Tags the notes must all have, with or without the leading #, as in [\"groceries\"] (case-insensitive). Reads the contents of each candidate note",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -2160,7 +2629,7 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
     "name": "notes_folders"
   },
   {
-    "description": "Read the full contents of a note from the Notes app, as Markdown with headings, lists, checklists, links, and tables, or as plain text. Attachments such as images and drawings appear as bracketed descriptions. Notes locked with a password can't be read.",
+    "description": "Read the full contents of a note from the Notes app, as Markdown with headings, lists, checklists, links, and tables, or as plain text, with its tags (keywords), the notes it links to (linkedNotes), and the notes that link to it (linkedFrom). Tags and links are database records, which may remain after their text is deleted; links set on ordinary text are not listed. Locked and Recently Deleted notes supply no tags or links but can be link targets. Attachments such as images and drawings appear as bracketed descriptions; notes_attachments lists them. Notes locked with a password can't be read.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -2184,6 +2653,37 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
       "type": "object"
     },
     "name": "notes_read"
+  },
+  {
+    "description": "List the smart folders in the Notes app, with the rules that select their notes. Smart folders collect notes by a query and hold none of their own, so notes_folders leaves them out. rules is the stored query with single-clause and clauses unwrapped and its Recently Deleted filter removed; anything else, such as or clauses, is as stored, and conflicting filters leave rules as stored. includesRecentlyDeleted appears only when true. query is the stored text.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "name": "notes_smart_folders"
+  },
+  {
+    "description": "Summarize the notes in the Notes app: how many there are in total, by account, pinned, locked, and in Recently Deleted, and when the oldest and newest were last edited. Reads note metadata only, so it is quick.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "name": "notes_stats"
+  },
+  {
+    "description": "List the tags (#hashtags) used in the Notes app, with how many notes carry each one, most used first. Counts come from database records, which may remain after a tag's text is deleted. Locked notes are skipped, and notes in Recently Deleted unless includeRecentlyDeleted is true.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "includeRecentlyDeleted": {
+          "default": false,
+          "description": "Whether notes in Recently Deleted count",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "name": "notes_tags"
   },
   {
     "description": "Start a phone call from the Mac (via iPhone). The system asks the user to confirm before dialing.",
@@ -2242,6 +2742,283 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
     "name": "phone_calls_fetch"
   },
   {
+    "description": "Fetch one photo as a JPEG image, scaled to fit maxDimension, without its location or other metadata. For a video or a Live Photo, the image is the still frame that Photos shows.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "fullSize": {
+          "default": false,
+          "description": "Only with output set to reference: write the image file as Photos stores it, at full size, instead of a JPEG that fits maxDimension. This file keeps its metadata, including the GPS coordinates of where the photo was taken.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The @id of a photo, as returned by photos_fetch",
+          "type": "string"
+        },
+        "maxDimension": {
+          "default": 1024,
+          "description": "Length of the longest edge in pixels",
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "original": {
+          "default": false,
+          "description": "Use the original photo instead of the edited version",
+          "type": "boolean"
+        },
+        "output": {
+          "default": "image",
+          "description": "image returns the image; reference writes the image to a file and returns its file URL",
+          "enum": [
+            "image",
+            "reference"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "photo_image_fetch"
+  },
+  {
+    "description": "List albums, shared albums, smart albums, and folders in Photos in order of name, with their identifiers, kinds, parent folders, and estimated numbers of items. A folder's numberOfItems is the number of albums and folders directly in it. Without arguments, it lists the top level: the albums and folders that are not in a folder, with the shared albums and smart albums. Give a folder's @id as folder to list what is in it, or give query to find albums and folders by name at every level.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "The nextCursor value from a previous photos_albums_list with the same arguments, to list the next page",
+          "type": "string"
+        },
+        "folder": {
+          "description": "A folder's @id or name from photos_albums_list; the result has the albums and folders directly in it. A name matches without regard to case or diacritics.",
+          "type": "string"
+        },
+        "kind": {
+          "description": "List only items with one of these kinds",
+          "items": {
+            "enum": [
+              "album",
+              "sharedAlbum",
+              "smartAlbum",
+              "folder",
+              "carrierVoicemail",
+              "faceTimeAudio",
+              "faceTimeVideo"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "limit": {
+          "default": 100,
+          "description": "Maximum items to return",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Text that a name contains, without regard to case or diacritics. Without folder, it matches at every level; with folder, only directly in that folder.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "photos_albums_list"
+  },
+  {
+    "description": "Fetch one JPEG image with a grid of thumbnails of up to 30 photos. Each thumbnail has a number label above it, starting at 1, in the order of ids: label N is the photo ids[N-1]. A photo that cannot be loaded, such as one in iCloud while the Mac is offline, shows \"Not available\". Use it to look at several photos at once, then call photo_image_fetch with the @id of a photo to see it larger.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ids": {
+          "description": "The @id values of the photos, as returned by photos_fetch, in display order",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 30,
+          "minItems": 1,
+          "type": "array"
+        },
+        "output": {
+          "default": "image",
+          "description": "image returns the image; reference writes the image to a file and returns its file URL",
+          "enum": [
+            "image",
+            "reference"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "type": "object"
+    },
+    "name": "photos_contact_sheet"
+  },
+  {
+    "description": "Fetch the metadata of photos and videos in Photos, newest first by creation date. Returns no image data; use photo_image_fetch or photos_contact_sheet to see photos. The filters match only the album, creation date, media type, subtypes, favorite status, location, and (on macOS 27 or later) the caption, keywords, and file name. They do not search what a photo shows, or people, places by name, or text in images.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "album": {
+          "description": "An album's @id or name from photos_albums_list. A name matches without regard to case or diacritics, and matches albums in folders too. Without album, the fetch covers the whole library.",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The nextCursor value from a previous photos_fetch, to fetch the next page",
+          "type": "string"
+        },
+        "end": {
+          "description": "End of the creation date range (exclusive). ISO 8601 format. If timezone is omitted, local time is assumed. A date-only value includes that whole day.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "favorite": {
+          "default": false,
+          "description": "When true, fetch only favorites",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 30,
+          "description": "Maximum items to return. With query or near, a call examines about 5000 items at most, so it can return fewer items and a nextCursor. Items with the same creation date are read together, so a call can examine more items than these numbers when many items share one creation date.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mediaType": {
+          "description": "Fetch only photos or only videos; both when absent",
+          "enum": [
+            "photo",
+            "video"
+          ],
+          "type": "string"
+        },
+        "near": {
+          "additionalProperties": false,
+          "description": "Fetch only items whose location is within radius meters of a coordinate; items without a location do not match",
+          "properties": {
+            "latitude": {
+              "maximum": 90,
+              "minimum": -90,
+              "type": "number"
+            },
+            "longitude": {
+              "maximum": 180,
+              "minimum": -180,
+              "type": "number"
+            },
+            "radius": {
+              "description": "Radius in meters",
+              "exclusiveMinimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "latitude",
+            "longitude",
+            "radius"
+          ],
+          "type": "object"
+        },
+        "query": {
+          "description": "Text to match in the caption, keywords, and original file name, without regard to case or diacritics. It does not match what a photo shows. Needs macOS 27 or later.",
+          "type": "string"
+        },
+        "start": {
+          "description": "Start of the creation date range (inclusive). ISO 8601 format. If timezone is omitted, local time is assumed. Date-only uses local midnight.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "subtypes": {
+          "description": "Fetch only items with at least one of these subtypes, such as screenshot or livePhoto",
+          "items": {
+            "enum": [
+              "screenshot",
+              "livePhoto",
+              "panorama",
+              "hdr",
+              "depthEffect",
+              "animation",
+              "spatial",
+              "slomo",
+              "timelapse",
+              "screenRecording",
+              "cinematic"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "name": "photos_fetch"
+  },
+  {
+    "description": "Show the system photo picker, which can search the library for what photos show, people, places, and text, so that the user can choose photos or videos. Returns the metadata of the items that the user chooses, in the order chosen, like photos_fetch, with no image data; call photo_image_fetch or photos_contact_sheet with their @id values to see them. If the user cancels, the list is empty and cancelled is true. The picker closes after 55 seconds without a choice. Only one picker can be open at a time. Before macOS 27, the picker opens with no search text, and the user must type the search.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "limit": {
+          "default": 1,
+          "description": "How many items the user can choose",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mediaType": {
+          "description": "Show only photos or only videos; both when absent",
+          "enum": [
+            "photo",
+            "video"
+          ],
+          "type": "string"
+        },
+        "query": {
+          "description": "Search text that the picker opens with, such as \"dog on a beach\"; the user can change it. Needs macOS 27 or later; on earlier versions the picker opens with no search text, and the window title shows the query.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "photos_pick"
+  },
+  {
+    "description": "Complete or uncomplete up to 50 reminders. Each reminder is written once and never retried; the result lists succeeded, failed, and uncertain identifiers. An uncertain one may have changed: read it back with reminders_get before trying again. Completing a repeating reminder advances it by one occurrence.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "completed": {
+          "default": true,
+          "description": "true to complete (default), false to uncomplete",
+          "type": "boolean"
+        },
+        "completion_date": {
+          "description": "When it was completed: YYYY-MM-DD or YYYY-MM-DD HH:MM. Not allowed for repeating reminders or when uncompleting.",
+          "type": "string"
+        },
+        "identifiers": {
+          "description": "Reminder identifiers, 1 to 50",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "identifiers"
+      ],
+      "type": "object"
+    },
+    "name": "reminders_complete"
+  },
+  {
     "description": "Create a new reminder with specified properties",
     "inputSchema": {
       "additionalProperties": false,
@@ -2255,6 +3032,10 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
                   {
                     "description": "Minutes before the due date",
                     "type": "integer"
+                  },
+                  {
+                    "description": "15m, 1h, 1d, or 1w before the due date (needs a due date), or a date such as 2026-05-27 09:30 for an absolute alarm",
+                    "type": "string"
                   },
                   {
                     "additionalProperties": false,
@@ -2358,7 +3139,9 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
                             "description": "Proximity trigger type",
                             "enum": [
                               "enter",
-                              "leave"
+                              "leave",
+                              "arriving",
+                              "leaving"
                             ],
                             "type": "string"
                           },
@@ -2411,6 +3194,7 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
                             "type": "number"
                           },
                           "locationTitle": {
+                            "description": "Title of the place (for example Apple Park); used with latitude and longitude",
                             "type": "string"
                           },
                           "longitude": {
@@ -2423,7 +3207,9 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
                             "description": "Proximity trigger type",
                             "enum": [
                               "enter",
-                              "leave"
+                              "leave",
+                              "arriving",
+                              "leaving"
                             ],
                             "type": "string"
                           },
@@ -2464,6 +3250,69 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
                           "longitude"
                         ],
                         "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "address": {
+                            "description": "Street address with a town or postal code. Geocoded strictly: an ambiguous, imprecise, or unconfirmed match is refused. Use reminders_resolve_location to preview the match.",
+                            "type": "string"
+                          },
+                          "emailAddress": {
+                            "description": "Email address to send notification to",
+                            "type": "string"
+                          },
+                          "locationTitle": {
+                            "description": "Title for the alarm; defaults to the match's name",
+                            "type": "string"
+                          },
+                          "proximity": {
+                            "default": "enter",
+                            "description": "Proximity trigger type",
+                            "enum": [
+                              "enter",
+                              "leave",
+                              "arriving",
+                              "leaving"
+                            ],
+                            "type": "string"
+                          },
+                          "radius": {
+                            "description": "Radius in meters, 1 to 100000; default 100",
+                            "maximum": 100000,
+                            "minimum": 1,
+                            "type": "number"
+                          },
+                          "sound": {
+                            "description": "Sound name to play when alarm triggers",
+                            "enum": [
+                              "Basso",
+                              "Blow",
+                              "Bottle",
+                              "Frog",
+                              "Funk",
+                              "Glass",
+                              "Hero",
+                              "Morse",
+                              "Ping",
+                              "Pop",
+                              "Purr",
+                              "Sosumi",
+                              "Submarine",
+                              "Tink"
+                            ],
+                            "type": "string"
+                          },
+                          "type": {
+                            "const": "proximity",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "address"
+                        ],
+                        "type": "object"
                       }
                     ]
                   }
@@ -2479,8 +3328,7 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
         "due": {
           "anyOf": [
             {
-              "description": "Due date/time for the reminder. If timezone is omitted, local time is assumed. Date-only uses local midnight. Pass null to clear.",
-              "format": "date-time",
+              "description": "Due date. YYYY-MM-DD is all-day; YYYY-MM-DD HH:MM is timed in local time; an ISO 8601 datetime with an offset such as Z or +02:00 is also accepted. Pass null to clear (a repeating reminder must keep its due date).",
               "type": "string"
             },
             {
@@ -2504,17 +3352,31 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
           ]
         },
         "priority": {
-          "default": "none",
-          "enum": [
-            "none",
-            "low",
-            "medium",
-            "high"
-          ],
-          "type": "string"
+          "anyOf": [
+            {
+              "description": "Priority name",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Apple priority number: 0 none, 1 to 4 high, 5 medium, 6 to 9 low",
+              "maximum": 9,
+              "minimum": 0,
+              "type": "integer"
+            }
+          ]
         },
         "recurrence": {
           "anyOf": [
+            {
+              "description": "Recurrence spec: daily, weekly, monthly, or yearly, then optionally an interval xN and details. Examples: \"weekly mon,wed,fri\", \"monthly 1,15\", \"monthly 4th-fri\", \"monthly last-fri\", \"daily x2\", \"monthly x2 last-fri\". \"clear\", \"none\", or \"never\" stops repeating. A repeating reminder needs a due date.",
+              "type": "string"
+            },
             {
               "additionalProperties": false,
               "description": "Recurrence rule for a repeating reminder. Pass null to stop repeating.",
@@ -2709,7 +3571,7 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
         "start": {
           "anyOf": [
             {
-              "description": "Start date/time for the reminder. If timezone is omitted, local time is assumed. Date-only uses local midnight. Pass null to clear.",
+              "description": "Start date/time for the reminder. YYYY-MM-DD is a date-only start with no time; a datetime without a timezone uses local time. Pass null to clear.",
               "format": "date-time",
               "type": "string"
             },
@@ -2759,6 +3621,28 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
     "name": "reminders_delete"
   },
   {
+    "description": "Delete up to 50 reminders. Each is deleted once and never retried; the result lists succeeded, failed, and uncertain identifiers. An uncertain one may already be gone: check with reminders_get before trying again.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "identifiers": {
+          "description": "Reminder identifiers, 1 to 50",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 50,
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "identifiers"
+      ],
+      "type": "object"
+    },
+    "name": "reminders_delete_batch"
+  },
+  {
     "description": "Get reminders from the reminders app with flexible filtering options",
     "inputSchema": {
       "additionalProperties": false,
@@ -2794,6 +3678,23 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
     "name": "reminders_fetch"
   },
   {
+    "description": "Get one reminder by identifier with every field: list, notes, dates, all-day flag, priority, URL, alarms (relative, absolute, location), recurrence, and completion.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "identifier": {
+          "description": "Reminder identifier, as returned by any reminders tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identifier"
+      ],
+      "type": "object"
+    },
+    "name": "reminders_get"
+  },
+  {
     "description": "List available reminder lists",
     "inputSchema": {
       "additionalProperties": false,
@@ -2806,6 +3707,10 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "color": {
+          "description": "red, orange, yellow, green, blue, purple, brown, gray, cyan, teal, or #RRGGBB",
+          "type": "string"
+        },
         "title": {
           "description": "Title of the new reminder list",
           "type": "string"
@@ -2837,6 +3742,24 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
     "name": "reminders_lists_delete"
   },
   {
+    "description": "Get one reminder list by identifier or name with its color and counts of active, completed, and overdue reminders. Either identifier or name is required.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "identifier": {
+          "description": "Identifier of the list, as returned by reminders_lists (preferred)",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name of the list, used when identifier is omitted",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "reminders_lists_get"
+  },
+  {
     "description": "Rename a reminder list. Either identifier or name is required.",
     "inputSchema": {
       "additionalProperties": false,
@@ -2862,6 +3785,131 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
     "name": "reminders_lists_rename"
   },
   {
+    "description": "Change a reminder list's title or color. Either identifier or name selects the list; pass title, color, or both.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "description": "red, orange, yellow, green, blue, purple, brown, gray, cyan, teal, or #RRGGBB",
+          "type": "string"
+        },
+        "identifier": {
+          "description": "Identifier of the list, as returned by reminders_lists (preferred)",
+          "type": "string"
+        },
+        "name": {
+          "description": "Current name of the list, used when identifier is omitted",
+          "type": "string"
+        },
+        "title": {
+          "description": "New title",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "reminders_lists_update"
+  },
+  {
+    "description": "Incomplete reminders that are overdue: an all-day reminder due before today, or a timed one whose time has passed. Sorted by due date.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "name": "reminders_overdue"
+  },
+  {
+    "description": "Geocode a street address without writing anything, so you can review the match before using it in a location alarm. Refuses a match that is ambiguous, covers more than about a kilometer, does not carry the street or place you typed, or has no town or postal code in the query. Apple's geocoder resolves addresses better than business names.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "description": "Street address with a town or postal code, for example 1 Apple Park Way, Cupertino",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "name": "reminders_resolve_location"
+  },
+  {
+    "description": "Search reminder titles, notes, and URLs. Ignores case and accents (cafe finds Café); % _ and \\ are ordinary characters. Newest first, with paging: pass nextOffset as offset until hasMore is false.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "include_completed": {
+          "default": false,
+          "description": "Also search completed reminders (default false)",
+          "type": "boolean"
+        },
+        "limit": {
+          "default": 100,
+          "description": "Page size, 1 to 500 (default 100)",
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "list": {
+          "description": "Limit to the list with this name",
+          "type": "string"
+        },
+        "list_id": {
+          "description": "Limit to the list with this identifier, as returned by reminders_lists",
+          "type": "string"
+        },
+        "offset": {
+          "description": "Items to skip (default 0)",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Text to find in titles, notes, or URLs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "name": "reminders_search"
+  },
+  {
+    "description": "Incomplete reminders due today, plus overdue ones unless include_overdue is false. Sorted by due date.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "include_overdue": {
+          "default": true,
+          "description": "Include reminders due before today (default true)",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "name": "reminders_today"
+  },
+  {
+    "description": "Incomplete reminders due from the start of today through the end of the day `days` days ahead (days 1 covers today and tomorrow). Sorted by due date.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "days": {
+          "default": 7,
+          "description": "Days ahead, 1 to 365 (default 7)",
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "reminders_upcoming"
+  },
+  {
     "description": "Update an existing reminder. Only provide values for properties that need to be changed; omit any properties that should remain unchanged. Pass null to clear an optional property.",
     "inputSchema": {
       "additionalProperties": false,
@@ -2875,6 +3923,10 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
                   {
                     "description": "Minutes before the due date",
                     "type": "integer"
+                  },
+                  {
+                    "description": "15m, 1h, 1d, or 1w before the due date (needs a due date), or a date such as 2026-05-27 09:30 for an absolute alarm",
+                    "type": "string"
                   },
                   {
                     "additionalProperties": false,
@@ -2978,7 +4030,9 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
                             "description": "Proximity trigger type",
                             "enum": [
                               "enter",
-                              "leave"
+                              "leave",
+                              "arriving",
+                              "leaving"
                             ],
                             "type": "string"
                           },
@@ -3031,6 +4085,7 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
                             "type": "number"
                           },
                           "locationTitle": {
+                            "description": "Title of the place (for example Apple Park); used with latitude and longitude",
                             "type": "string"
                           },
                           "longitude": {
@@ -3043,7 +4098,9 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
                             "description": "Proximity trigger type",
                             "enum": [
                               "enter",
-                              "leave"
+                              "leave",
+                              "arriving",
+                              "leaving"
                             ],
                             "type": "string"
                           },
@@ -3084,6 +4141,69 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
                           "longitude"
                         ],
                         "type": "object"
+                      },
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "address": {
+                            "description": "Street address with a town or postal code. Geocoded strictly: an ambiguous, imprecise, or unconfirmed match is refused. Use reminders_resolve_location to preview the match.",
+                            "type": "string"
+                          },
+                          "emailAddress": {
+                            "description": "Email address to send notification to",
+                            "type": "string"
+                          },
+                          "locationTitle": {
+                            "description": "Title for the alarm; defaults to the match's name",
+                            "type": "string"
+                          },
+                          "proximity": {
+                            "default": "enter",
+                            "description": "Proximity trigger type",
+                            "enum": [
+                              "enter",
+                              "leave",
+                              "arriving",
+                              "leaving"
+                            ],
+                            "type": "string"
+                          },
+                          "radius": {
+                            "description": "Radius in meters, 1 to 100000; default 100",
+                            "maximum": 100000,
+                            "minimum": 1,
+                            "type": "number"
+                          },
+                          "sound": {
+                            "description": "Sound name to play when alarm triggers",
+                            "enum": [
+                              "Basso",
+                              "Blow",
+                              "Bottle",
+                              "Frog",
+                              "Funk",
+                              "Glass",
+                              "Hero",
+                              "Morse",
+                              "Ping",
+                              "Pop",
+                              "Purr",
+                              "Sosumi",
+                              "Submarine",
+                              "Tink"
+                            ],
+                            "type": "string"
+                          },
+                          "type": {
+                            "const": "proximity",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "type",
+                          "address"
+                        ],
+                        "type": "object"
                       }
                     ]
                   }
@@ -3100,11 +4220,14 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
           "description": "Completion state. Setting true records completion at the current time and advances recurring reminders; false clears the completion date.",
           "type": "boolean"
         },
+        "completion_date": {
+          "description": "When it was completed: YYYY-MM-DD or YYYY-MM-DD HH:MM. Only with completed true, and not for a repeating reminder.",
+          "type": "string"
+        },
         "due": {
           "anyOf": [
             {
-              "description": "Due date/time for the reminder. If timezone is omitted, local time is assumed. Date-only uses local midnight. Pass null to clear.",
-              "format": "date-time",
+              "description": "Due date. YYYY-MM-DD is all-day; YYYY-MM-DD HH:MM is timed in local time; an ISO 8601 datetime with an offset such as Z or +02:00 is also accepted. Pass null to clear (a repeating reminder must keep its due date).",
               "type": "string"
             },
             {
@@ -3132,17 +4255,31 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
           ]
         },
         "priority": {
-          "description": "Priority; omit to leave unchanged",
-          "enum": [
-            "none",
-            "low",
-            "medium",
-            "high"
-          ],
-          "type": "string"
+          "anyOf": [
+            {
+              "description": "Priority name; omit to leave unchanged",
+              "enum": [
+                "none",
+                "low",
+                "medium",
+                "high"
+              ],
+              "type": "string"
+            },
+            {
+              "description": "Apple priority number: 0 none, 1 to 4 high, 5 medium, 6 to 9 low; omit to leave unchanged",
+              "maximum": 9,
+              "minimum": 0,
+              "type": "integer"
+            }
+          ]
         },
         "recurrence": {
           "anyOf": [
+            {
+              "description": "Recurrence spec: daily, weekly, monthly, or yearly, then optionally an interval xN and details. Examples: \"weekly mon,wed,fri\", \"monthly 1,15\", \"monthly 4th-fri\", \"monthly last-fri\", \"daily x2\", \"monthly x2 last-fri\". \"clear\", \"none\", or \"never\" stops repeating. A repeating reminder needs a due date.",
+              "type": "string"
+            },
             {
               "additionalProperties": false,
               "description": "Recurrence rule for a repeating reminder. Pass null to stop repeating.",
@@ -3337,7 +4474,7 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
         "start": {
           "anyOf": [
             {
-              "description": "Start date/time for the reminder. If timezone is omitted, local time is assumed. Date-only uses local midnight. Pass null to clear.",
+              "description": "Start date/time for the reminder. YYYY-MM-DD is a date-only start with no time; a datetime without a timezone uses local time. Pass null to clear.",
               "format": "date-time",
               "type": "string"
             },
@@ -3690,9 +4827,9 @@ Scope of this document: 84 tools across Calendar, Capture, Contacts, Home, Locat
           "type": "string"
         },
         "maxBytes": {
-          "default": 25,
+          "default": 26214400,
           "description": "Refuse audio files larger than this",
-          "maximum": 100,
+          "maximum": 104857600,
           "minimum": 1,
           "type": "integer"
         }
