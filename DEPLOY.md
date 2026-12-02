@@ -231,9 +231,9 @@ Never use `*`. Do not use a write-tier tool as a health check.
 - The bridge caps each response at 256 KiB and each call at 10 seconds. Large
   binary results (voicemail and voice-memo audio, message attachments, camera
   or screenshot captures) may be truncated (`truncated: true`) or fail; text
-  results and transcripts work. Photo JPEGs (`photo_image_fetch`,
-  `photos_contact_sheet`) may exceed the 256 KiB limit; use a smaller
-  `maxDimension`.
+  results and transcripts work. `photo_image_fetch` JPEGs may exceed the
+  256 KiB limit; use a smaller `maxDimension`. `photos_contact_sheet` grids
+  may also exceed it; pass fewer `ids`.
 - Mail, Notes, Voice Memos, Voicemail, and Messages attachments need folder
   access granted inside iMCP (its service settings) in addition to macOS
   privacy permissions. Home requires the self-signed iMCP Helper to be paired
