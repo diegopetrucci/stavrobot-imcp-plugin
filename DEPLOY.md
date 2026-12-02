@@ -170,19 +170,26 @@ these file modes.
 The allowlist contains no credential, but keep it owner-only so it cannot be
 silently broadened by another account.
 
-### 2.1 Tiered allowlist guidance (iMCP 1.8.x)
+### 2.1 Tiered allowlist guidance (iMCP 1.8.x-1.9.x)
 
 Group tools into tiers and opt in explicitly, one tool name at a time. Verify
 names against the installed app's `tools/list` (`scripts/probe_imcp.py`); this
-list reflects iMCP 1.8.3.
+list reflects iMCP 1.9.0 (118 tools).
 
 - **Read-only tier** (reasonable starting point once the service is approved):
   `calendars_list`, `events_fetch`, `contacts_list`, `contacts_me`,
   `contacts_search`, `messages_fetch`, `reminders_fetch`, `reminders_lists`,
   `phone_calls_fetch`, `voicemails_fetch`, `voicemail_transcript_fetch`,
   `mail_mailboxes_list`, `mail_messages_search`, `mail_messages_read`,
-  `notes_folders`, `notes_fetch`, `notes_read`, `voice_memos_fetch`,
+  `notes_folders`, `notes_fetch`, `notes_read`, `notes_accounts`,
+  `notes_attachments`, `notes_smart_folders`, `notes_stats`, `notes_tags`,
+  `voice_memos_fetch`,
   `voice_memo_transcript_fetch`, `music_now_playing`, `music_catalog_search`,
+  `music_playlists_list`, `music_playlist_tracks`, `reminders_get`,
+  `reminders_lists_get`, `reminders_today`, `reminders_upcoming`,
+  `reminders_overdue`, `reminders_search`, `reminders_resolve_location`,
+  `photos_albums_list`, `photos_fetch`, `files_roots`, `files_list`,
+  `files_stat`, `files_search`,
   `location_current`, `location_geocode`, `location_reverse-geocode`, `maps_search`, `maps_directions`,
   `maps_eta`, `maps_explore`, `maps_generate`, `weather_current`,
   `weather_hourly`, `weather_daily`, `weather_minute`, `shortcuts_list`, and
@@ -190,12 +197,21 @@ list reflects iMCP 1.8.3.
   `accessories_list`, `accessories_get`, `characteristics_read`,
   `scenes_list`, `automations_list`). `messages_attachment_read`,
   `voicemail_audio_fetch` and `voice_memo_audio_fetch` return large binary data
-  (see limits below) and are sensitive even though they are reads.
+  (see limits below) and are sensitive even though they are reads. So are the
+  1.9.0 reads `files_read` (file contents), `photo_image_fetch` (default
+  `maxDimension` 1024, max 4096; `output=reference` writes a file on the Mac
+  and returns a host file URL Stavrobot cannot read, and `fullSize` keeps GPS
+  metadata), and `photos_contact_sheet` (image grid). `photos_pick` is
+  read-only but opens an interactive picker on the Mac that needs a person
+  to choose (it times out); do not allowlist it for unattended use.
 - **Write / side-effect tier** (enable only with explicit approval per tool):
   `events_create`, `events_update`, `events_delete`, `contacts_create`,
   `contacts_update`, `reminders_create`, `reminders_update`,
   `reminders_delete`, `reminders_lists_create`, `reminders_lists_rename`,
-  `reminders_lists_delete`, `mail_compose` (opens a draft), `music_control`,
+  `reminders_lists_delete`, `reminders_complete`, `reminders_delete_batch`,
+  `reminders_lists_update`, `notes_create`, `notes_create_folder`,
+  `files_write` (overwrites), `files_append`, `files_mkdir`, `files_move`,
+  `files_trash`, `mail_compose` (opens a draft), `music_control`,
   `phone_call`, `shortcuts_run`, `utilities_beep`, the capture tools
   (`capture_take_picture`, `capture_record_audio`, `capture_take_screenshot`),
   and every Home write tool (`characteristics_write`, `scenes_execute`,
@@ -203,6 +219,10 @@ list reflects iMCP 1.8.3.
   `accessories_identify`/`_rename`/`_assign_room`/`_remove`, `services_rename`,
   `rooms_create`/`_rename`/`_remove`, `zones_create`/`_update`/`_remove`). Delete/remove
   tools are destructive. `shortcuts_run` can do anything the shortcut does.
+- **Additional gate (iMCP 1.9.0):** each service with tools that make changes has an "Allow tools that make
+  changes" switch in iMCP, **off by default for Notes and Files**. Write tools
+  stay unavailable until the operator turns it on, independent of the bridge
+  allowlist. Files only reaches folders chosen in iMCP Settings.
 
 Never use `*`. Do not use a write-tier tool as a health check.
 
@@ -211,7 +231,9 @@ Never use `*`. Do not use a write-tier tool as a health check.
 - The bridge caps each response at 256 KiB and each call at 10 seconds. Large
   binary results (voicemail and voice-memo audio, message attachments, camera
   or screenshot captures) may be truncated (`truncated: true`) or fail; text
-  results and transcripts work.
+  results and transcripts work. `photo_image_fetch` JPEGs may exceed the
+  256 KiB limit; use a smaller `maxDimension`. `photos_contact_sheet` grids
+  may also exceed it; pass fewer `ids`.
 - Mail, Notes, Voice Memos, Voicemail, and Messages attachments need folder
   access granted inside iMCP (its service settings) in addition to macOS
   privacy permissions. Home requires the self-signed iMCP Helper to be paired
@@ -724,7 +746,8 @@ GHSA-q4pc-f59f-9xmw and is the minimum supported version. Operator steps:
    uninstall**), then update iMCP.app to 1.8.2 or newer and open it.
 2. Start the bridge and run `./scripts/check_bridge.sh`. When iMCP shows the
    **Connection Request** for `stavrobot-imcp-bridge`, approve it and choose
-   **Always trust this client**. iMCP then shows a client credential once.
+   **Always trust this client** (iMCP 1.8.x) or **Always allow this client**
+    (iMCP 1.9.0+). iMCP then shows a client credential once.
 3. Store it privately without echoing it. Remove any old file first (umask
    does not tighten an existing one), then paste at the silent prompt and press
    Return:
