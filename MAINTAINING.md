@@ -44,9 +44,15 @@ control.
 The host bridge requires iMCP **1.8.2 or newer** (minimum unchanged; documented through 1.9.0) and launches the app's bundled
 `Contents/MacOS/imcp-server` through the official MCP SDK stdio client. The
 plugin runner never launches that process and does not speak stdio; it
-continues to use the authenticated HTTP `POST` contract at `bridge_url` with its
-Bearer token, JSON operation names, response envelope, and `truncated`
+continues to use the authenticated HTTP `POST` contract at `bridge_url`, signed with
+`Authorization: IMCP-HMAC-V1 ts=, nonce=, tag=` and checked via the
+`IMCP-Response-MAC` response header (the token is an HMAC key, never sent), JSON operation names, response envelope, and `truncated`
 behavior. Transport changes must not change that plugin-facing contract.
+
+The MACs cover the method, exact request target, timestamp, nonce, and body
+hash (request) and the request tag, status, and body hash (response); `_bridge.py`
+is the source of truth for the wire format. The bridge also accepts `Bearer`
+as deprecated legacy; the plugin never sends it.
 
 iMCP 1.9.0 can trust clients by code signature, but it doesn't verify interpreter clients such as python, so the bridge still connects through approval plus the client credential file.
 

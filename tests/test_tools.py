@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
@@ -41,8 +42,12 @@ CALL_TOOL = _load_tool("imcp_call")
 
 
 class _RawResponse:
-    def __init__(self, body: bytes) -> None:
+    def __init__(self, body: bytes, status: int = 200, mac: str | None = None) -> None:
         self.body = body
+        self.status = status
+        self.headers = Message()
+        if mac is not None:
+            self.headers[_bridge.RESPONSE_MAC_HEADER] = mac
 
     def __enter__(self) -> _RawResponse:
         return self
@@ -55,8 +60,46 @@ class _RawResponse:
 
 
 class _Response(_RawResponse):
-    def __init__(self, payload: object) -> None:
-        super().__init__(json.dumps(payload).encode("utf-8"))
+    def __init__(self, payload: object, status: int = 200, mac: str | None = None) -> None:
+        super().__init__(json.dumps(payload).encode("utf-8"), status, mac)
+
+
+def _request_tag(request: urllib_request.Request) -> str:
+    return request.get_header("Authorization").rsplit("tag=", 1)[1]
+
+
+def _signed_open(
+    token: str,
+    payload: object,
+    *,
+    status: int = 200,
+    mac_status: int | None = None,
+    mac_tag: str | None = None,
+    mac_token: str | None = None,
+    mac: str | None = None,
+    raw: bytes | None = None,
+):
+    """Fake opener answering like the bridge: MAC bound to the request's tag."""
+
+    def opener(request: urllib_request.Request, *, timeout: float):
+        del timeout
+        body = raw if raw is not None else json.dumps(payload).encode("utf-8")
+        value = mac
+        if value is None:
+            value = _bridge.sign_response(
+                mac_token or token,
+                mac_tag or _request_tag(request),
+                status if mac_status is None else mac_status,
+                body,
+            )
+        if status >= 400:
+            headers = Message()
+            headers[_bridge.RESPONSE_MAC_HEADER] = value
+            raise HTTPError(request.full_url, status, "failure", hdrs=headers, fp=io.BytesIO(body))
+        response = _RawResponse(body, status, value)
+        return response
+
+    return opener
 
 
 @contextmanager
@@ -199,14 +242,14 @@ def test_redirects_are_rejected_without_following_or_replaying(
         {"operation": "list_tools"},
         {"operation": "call_tool", "name": "write_once", "arguments": {}},
     ]
-    assert [request["authorization"] for request in records["origin"]] == [
-        f"Bearer {token}",
-        f"Bearer {token}",
-    ]
+    for request in records["origin"]:
+        assert request["authorization"].startswith("IMCP-HMAC-V1 ts=")
+        assert "Bearer" not in request["authorization"]
+        assert token not in request["authorization"]
     assert records["target"] == []
 
 
-def test_list_tools_posts_bearer_request_and_preserves_envelope(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_list_tools_posts_signed_request_and_preserves_envelope(monkeypatch: pytest.MonkeyPatch) -> None:
     token = "test-token"
     response = {
         "ok": True,
@@ -215,14 +258,17 @@ def test_list_tools_posts_bearer_request_and_preserves_envelope(monkeypatch: pyt
     }
     monkeypatch.setattr(_bridge, "load_config", lambda: ("http://bridge.invalid/bridge", token))
 
-    with patch.object(_bridge.HTTP_OPENER, "open", return_value=_Response(response)) as urlopen:
+    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=_signed_open(token, response)) as urlopen:
         code, payload, _stdout, _stderr = _invoke(LIST_TOOLS, {})
 
     assert code == 0
     assert payload == response
     request = urlopen.call_args.args[0]
     assert json.loads(request.data) == {"operation": "list_tools"}
-    assert request.get_header("Authorization") == f"Bearer {token}"
+    authorization = request.get_header("Authorization")
+    assert authorization.startswith("IMCP-HMAC-V1 ") and "Bearer" not in authorization
+    assert token not in authorization
+    assert _bridge.verify_request(token, "POST", "/bridge", request.data, authorization)
     socket_timeout = urlopen.call_args.kwargs["timeout"]
     assert _bridge.BRIDGE_OUTER_DEADLINE_SECONDS < _bridge.HTTP_TIMEOUT_SECONDS < _bridge.RUNNER_KILL_LIMIT_SECONDS
     assert socket_timeout == _bridge.HTTP_TIMEOUT_SECONDS
@@ -239,7 +285,7 @@ def test_call_round_trips_nested_arguments_and_defaults_missing_arguments(
         lambda: ("http://bridge.invalid/bridge", "test-token"),
     )
 
-    with patch.object(_bridge.HTTP_OPENER, "open", return_value=_Response(response)) as urlopen:
+    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=_signed_open("test-token", response)) as urlopen:
         code, payload, _stdout, _stderr = _invoke(
             CALL_TOOL,
             {
@@ -263,7 +309,7 @@ def test_call_round_trips_nested_arguments_and_defaults_missing_arguments(
         },
     }
 
-    with patch.object(_bridge.HTTP_OPENER, "open", return_value=_Response(response)) as urlopen:
+    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=_signed_open("test-token", response)) as urlopen:
         code, _payload, _stdout, _stderr = _invoke(CALL_TOOL, {"name": "calendar_list"})
 
     assert code == 0
@@ -287,7 +333,7 @@ def test_call_preserves_mcp_error_and_truncated(monkeypatch: pytest.MonkeyPatch)
         lambda: ("http://bridge.invalid/bridge", "test-token"),
     )
 
-    with patch.object(_bridge.HTTP_OPENER, "open", return_value=_Response(response)):
+    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=_signed_open("test-token", response)):
         code, payload, _stdout, _stderr = _invoke(
             CALL_TOOL,
             {"name": "calendar_create", "arguments": {"title": "Meeting"}},
@@ -400,16 +446,9 @@ def test_http_error_body_is_structured_but_redacts_token(monkeypatch: pytest.Mon
             "truncated": False,
         }
     ).encode("utf-8")
-    response = HTTPError(
-        "http://bridge.invalid/bridge",
-        502,
-        f"failure {secret}",
-        hdrs=None,
-        fp=io.BytesIO(body),
-    )
     monkeypatch.setattr(_bridge, "load_config", lambda: ("http://bridge.invalid/bridge", secret))
 
-    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=response):
+    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=_signed_open(secret, None, status=502, raw=body)):
         code, payload, stdout, stderr = _invoke(LIST_TOOLS, {})
 
     assert code == 0
@@ -431,7 +470,7 @@ def test_invalid_and_oversized_call_responses_are_unknown_outcome(
     with patch.object(
         _bridge.HTTP_OPENER,
         "open",
-        return_value=_RawResponse(b"not-json"),
+        side_effect=_signed_open(secret, None, raw=b"not-json"),
     ) as urlopen:
         code, payload, stdout, stderr = _invoke(CALL_TOOL, {"name": "write_once"})
 
@@ -443,7 +482,7 @@ def test_invalid_and_oversized_call_responses_are_unknown_outcome(
     with patch.object(
         _bridge.HTTP_OPENER,
         "open",
-        return_value=_RawResponse(b"x" * (_bridge.MAX_RESPONSE_BYTES + 1)),
+        side_effect=_signed_open(secret, None, raw=b"x" * (_bridge.MAX_RESPONSE_BYTES + 1)),
     ) as urlopen:
         code, payload, stdout, stderr = _invoke(CALL_TOOL, {"name": "write_once"})
 
@@ -507,3 +546,159 @@ def test_total_deadline_interrupts_and_restores_signal_state(monkeypatch: pytest
     finally:
         signal.setitimer(signal.ITIMER_REAL, *original_timer)
         signal.signal(signal.SIGALRM, original_handler)
+
+
+# --- signed-only client: response authentication ---------------------------
+
+_OK = {"ok": True, "result": {"secret_remote": "REMOTE-MARKER"}, "truncated": False}
+
+
+def _bad_macs(token: str):
+    return {
+        "missing": dict(mac=""),
+        "forged": dict(mac_token="wrong-token"),
+        "other_tag": dict(mac_tag="ab" * 32),
+        "other_status": dict(mac_status=201),
+        "malformed": dict(mac="not-hex"),
+    }
+
+
+@pytest.mark.parametrize("case", ["missing", "forged", "other_tag", "other_status", "malformed"])
+@pytest.mark.parametrize("status", [200, 502])
+def test_unauthenticated_response_never_surfaces_remote_content(
+    case: str, status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = "mac-token"
+    monkeypatch.setattr(_bridge, "load_config", lambda: ("http://bridge.invalid/bridge", token))
+    kwargs = _bad_macs(token)[case]
+    if kwargs.get("mac") == "":
+        kwargs = {}
+        opener = _signed_open(token, _OK, status=status)
+
+        def opener(request, *, timeout, _inner=opener):  # type: ignore[no-redef]
+            try:
+                response = _inner(request, timeout=timeout)
+            except HTTPError as exc:
+                exc.headers = Message()
+                raise
+            response.headers = Message()
+            return response
+    else:
+        opener = _signed_open(token, _OK, status=status, **kwargs)
+
+    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=opener):
+        list_payload = _bridge.request_bridge({"operation": "list_tools"})
+        call_payload = _bridge.request_bridge({"operation": "call_tool", "name": "x"})
+
+    assert list_payload == {
+        "ok": False,
+        "error": {
+            "code": "bridge_auth_failed",
+            "message": "bridge response could not be authenticated",
+        },
+        "truncated": False,
+    }
+    assert call_payload == _bridge.unknown_outcome_payload()
+    assert "REMOTE-MARKER" not in json.dumps([list_payload, call_payload])
+
+
+@pytest.mark.parametrize("code,status", [("nonce_reused", 409), ("nonce_cache_full", 503)])
+def test_signed_nonce_rejection_is_unknown_only_for_call_tool(
+    code: str, status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = "nonce-token"
+    monkeypatch.setattr(_bridge, "load_config", lambda: ("http://bridge.invalid/bridge", token))
+    envelope = {"ok": False, "error": {"code": code, "message": "m"}, "truncated": False}
+
+    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=_signed_open(token, envelope, status=status)):
+        call_payload = _bridge.request_bridge({"operation": "call_tool", "name": "x"})
+        list_payload = _bridge.request_bridge({"operation": "list_tools"})
+
+    assert call_payload == _bridge.unknown_outcome_payload()
+    assert list_payload == envelope
+
+
+def test_other_signed_error_code_is_preserved_for_call_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = "nonce-token"
+    monkeypatch.setattr(_bridge, "load_config", lambda: ("http://bridge.invalid/bridge", token))
+    envelope = {"ok": False, "error": {"code": "other", "message": "m"}, "truncated": False}
+    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=_signed_open(token, envelope, status=409)):
+        assert _bridge.request_bridge({"operation": "call_tool", "name": "x"}) == envelope
+
+
+def test_mac_is_checked_before_json_parsing(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = "mac-token"
+    monkeypatch.setattr(_bridge, "load_config", lambda: ("http://bridge.invalid/bridge", token))
+    opener = _signed_open(token, None, raw=b"not json", mac="0" * 64)
+    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=opener):
+        payload = _bridge.request_bridge({"operation": "list_tools"})
+    assert payload["error"]["code"] == "bridge_auth_failed"
+
+
+def test_duplicate_mac_headers_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    token = "mac-token"
+    monkeypatch.setattr(_bridge, "load_config", lambda: ("http://bridge.invalid/bridge", token))
+
+    def opener(request, *, timeout):
+        del timeout
+        body = json.dumps(_OK).encode()
+        mac = _bridge.sign_response(token, _request_tag(request), 200, body)
+        response = _RawResponse(body, 200, mac)
+        response.headers[_bridge.RESPONSE_MAC_HEADER] = mac
+        return response
+
+    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=opener):
+        payload = _bridge.request_bridge({"operation": "list_tools"})
+    assert payload["error"]["code"] == "bridge_auth_failed"
+
+
+def test_signed_target_is_wire_target_and_non_ascii_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    token = "mac-token"
+    seen = []
+
+    def opener(request, *, timeout):
+        seen.append(request)
+        return _signed_open(token, _OK)(request, timeout=timeout)
+
+    for url, target in (
+        ("http://bridge.invalid", "/"),
+        ("http://bridge.invalid/a/b?x=1&y=2#frag", "/a/b?x=1&y=2"),
+        ("http://bridge.invalid?x=1", "/?x=1"),
+    ):
+        monkeypatch.setattr(_bridge, "load_config", lambda url=url: (url, token))
+        with patch.object(_bridge.HTTP_OPENER, "open", side_effect=opener):
+            assert _bridge.request_bridge({"operation": "list_tools"}) == _OK
+        request = seen[-1]
+        _bridge.verify_request(token, "POST", target, request.data, request.get_header("Authorization"))
+
+    monkeypatch.setattr(_bridge, "load_config", lambda: ("http://bridge.invalid/caf\u00e9", token))
+    with patch.object(_bridge.HTTP_OPENER, "open", side_effect=opener) as urlopen:
+        payload = _bridge.request_bridge({"operation": "call_tool", "name": "x"})
+    assert payload["error"]["code"] == "configuration_error"
+    urlopen.assert_not_called()
+
+
+def test_end_to_end_against_real_bridge_handler(monkeypatch: pytest.MonkeyPatch) -> None:
+    from bridge.server import BridgeService
+    from tests.test_bridge import FakeSession, FakeSessionContext, start_http, stop_http
+    from tests.test_hmac_auth import TOKEN
+
+    service = BridgeService(session_factory=lambda: FakeSessionContext(FakeSession()))
+    server, runtime, thread = start_http(service)
+    try:
+        host, port = server.server_address
+        monkeypatch.setattr(_bridge, "load_config", lambda: (f"http://{host}:{port}/bridge", TOKEN))
+        good = _bridge.request_bridge({"operation": "list_tools"})
+        assert good.get("ok") is True
+
+        # Wrong key: the bridge answers an unsigned 401; its body is never exposed.
+        monkeypatch.setattr(_bridge, "load_config", lambda: (f"http://{host}:{port}/bridge", "wrong"))
+        bad = _bridge.request_bridge({"operation": "list_tools"})
+        assert bad["error"]["code"] == "bridge_auth_failed"
+        assert _bridge.request_bridge({"operation": "call_tool", "name": "x"}) == (
+            _bridge.unknown_outcome_payload()
+        )
+    finally:
+        stop_http(server, runtime, thread)

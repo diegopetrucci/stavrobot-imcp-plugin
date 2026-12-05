@@ -621,6 +621,30 @@ printing credentials, check host-gateway/DNS and local firewall behavior, and
 review the container networking design with an operator. A wider bind would
 make authenticated personal-data tools reachable from unintended interfaces.
 
+### 6.3 IMCP-HMAC-V1 authentication, rollout order, and residual risk
+
+The plugin and `scripts/check_bridge.sh` sign each request with
+`Authorization: IMCP-HMAC-V1 ts=..., nonce=..., tag=...` (keyed by the bridge
+token, which is never sent) and verify the bridge's `IMCP-Response-MAC`. The
+bridge enforces a ±30 s timestamp window and an in-memory nonce cache (cleared
+on restart), and rejects duplicate or ambiguous `Authorization` headers. It
+still accepts legacy `Bearer` tokens for old clients; that is deprecated.
+
+Rollout order:
+
+1. Update and restart the host bridge first.
+2. Then update the plugin and the check script.
+
+An updated plugin against an old bridge fails closed (`bridge_auth_failed` for
+`list_tools`, `unknown_outcome` for `call_tool`). Rotate the token if prior
+exposure is suspected (it was sent as a Bearer token by earlier versions). Use
+only the random token from `create_token.sh`: a weak hand-chosen token can be
+guessed offline from captured MACs.
+
+Residual risk: a process squatting on the port while the bridge is down can
+still see tool arguments, withhold responses, or relay requests within the
+window, but cannot obtain the token or forge results.
+
 ## Login startup and crash recovery
 
 Run from the repository after preparing the private token and allowlist. The
@@ -772,9 +796,10 @@ next connection will prompt for approval again. Reverting to an app older than
 
 This revision uses the supported bundled `imcp-server` stdio entrypoint from
 iMCP **1.8.2 or newer**. The HTTP boundary remains
-`127.0.0.1:8766/bridge`; the plugin URL, Bearer authentication, JSON operation
+`127.0.0.1:8766/bridge`; the plugin URL, JSON operation
 names, response envelope, allowlist, and no-LAN-exposure rule do not change.
-There is no internal iMCP TCP endpoint to configure or expose.
+There is no internal iMCP TCP endpoint to configure or expose. (Request
+authentication has since moved to IMCP-HMAC-V1; see §6.3.)
 
 If the selected app is older than 1.8.2, the bundled executable is missing or
 not executable, or the stdio migration fails its read-only verification, stop
