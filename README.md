@@ -62,9 +62,17 @@ host bridge.
 
 ### `bridge_token`
 
-The Bearer token created by the operator for the host bridge. Store it only in
-the protected host-side secret/configuration path. The tools use it only for
-authentication and never include it in output or error messages.
+The shared secret created by the operator for the host bridge (use the random
+token from `scripts/create_token.sh`; weak hand-chosen values can be guessed
+offline from captured MACs). It is an HMAC key: the plugin signs each request
+(`Authorization: IMCP-HMAC-V1`) and verifies the bridge's `IMCP-Response-MAC`,
+and the token itself is never sent on the wire. Store it only in the protected
+host-side secret/configuration path. The tools never include it in output or
+error messages.
+
+Update the host bridge before the plugin. An updated plugin talking to an old
+bridge fails closed (`bridge_auth_failed` for `list_tools`, `unknown_outcome`
+for `call_tool`).
 
 ## Tools
 

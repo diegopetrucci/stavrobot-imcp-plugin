@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
+import re
+import secrets
 import signal
 import time
 from contextlib import contextmanager
@@ -36,6 +41,10 @@ class _InvalidResponse(Exception):
 
 class _ResponseTooLarge(Exception):
     """Internal marker for a response that cannot be safely decoded."""
+
+
+class _ResponseAuthFailed(Exception):
+    """The response MAC was missing, malformed, or did not verify."""
 
 
 class _HTTPDeadlineExpired(Exception):
@@ -174,7 +183,7 @@ def load_config() -> tuple[str, str]:
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise _InvalidConfiguration
         # Credentials in the URL are not needed: bridge_token is the sole
-        # credential and is sent in the Authorization header.
+        # credential and signs each request (IMCP-HMAC-V1).
         if parsed.username is not None or parsed.password is not None or parsed.hostname is None:
             raise _InvalidConfiguration
     except (ValueError, UnicodeError):
@@ -201,8 +210,24 @@ def _redact(value: Any, secret: str) -> Any:
     return value
 
 
-def _parse_response(response: Any, token: str) -> dict[str, Any]:
-    """Decode one bridge response while retaining its JSON structure."""
+def _response_mac(response: Any) -> str | None:
+    """Return the single ``IMCP-Response-MAC`` value, or None if absent/duplicated."""
+
+    try:
+        headers = response.headers
+        values = headers.get_all(RESPONSE_MAC_HEADER) if hasattr(headers, "get_all") else None
+        if values is None and headers is not None:
+            single = headers.get(RESPONSE_MAC_HEADER)
+            values = None if single is None else [single]
+    except Exception:
+        return None
+    if not values or len(values) != 1 or not isinstance(values[0], str):
+        return None
+    return values[0]
+
+
+def _parse_response(response: Any, token: str, request_tag: str, status: Any) -> dict[str, Any]:
+    """Authenticate, then decode one bridge response keeping its JSON structure."""
 
     try:
         body = response.read(MAX_RESPONSE_BYTES + 1)
@@ -215,11 +240,20 @@ def _parse_response(response: Any, token: str) -> dict[str, Any]:
     if len(body) > MAX_RESPONSE_BYTES:
         raise _ResponseTooLarge
 
+    # Authenticate the exact bytes read before any parsing or exposure.
+    body = bytes(body)
+    if (
+        not isinstance(status, int)
+        or isinstance(status, bool)
+        or not verify_response(token, request_tag, status, body, _response_mac(response))
+    ):
+        raise _ResponseAuthFailed
+
     try:
         def reject_constant(_value: str) -> None:
             raise ValueError
 
-        payload = json.loads(bytes(body).decode("utf-8"), parse_constant=reject_constant)
+        payload = json.loads(body.decode("utf-8"), parse_constant=reject_constant)
     except Exception as exc:
         del exc
         raise _InvalidResponse from None
@@ -233,6 +267,16 @@ def _parse_response(response: Any, token: str) -> dict[str, Any]:
     if not isinstance(redacted, dict):  # pragma: no cover - _redact preserves mappings
         raise _InvalidResponse
     return redacted
+
+
+_NONCE_ERROR_CODES = frozenset({"nonce_reused", "nonce_cache_full"})
+
+
+def _nonce_rejection_is_ambiguous(payload: dict[str, Any]) -> bool:
+    """True for authenticated nonce errors that may follow an earlier attempt."""
+
+    error = payload.get("error")
+    return isinstance(error, dict) and error.get("code") in _NONCE_ERROR_CODES
 
 
 def _is_call_tool(operation: Mapping[str, Any]) -> bool:
@@ -276,13 +320,27 @@ def request_bridge(operation: Mapping[str, Any]) -> dict[str, Any]:
             data=body,
             headers={
                 "Accept": "application/json",
-                "Authorization": f"Bearer {bridge_token}",
                 "Content-Type": "application/json",
             },
             method="POST",
         )
+        # Sign the exact origin-form target urllib puts on the wire.  The
+        # opener bypasses proxies, so this is the request-line target.
+        target = http_request.selector or "/"
+        if not target.isascii():
+            raise _InvalidConfiguration
+        authorization, request_tag = sign_request(bridge_token, "POST", target, body)
+        http_request.add_unredirected_header("Authorization", authorization)
     except Exception:
         return error_payload("configuration_error", "bridge configuration is unavailable")
+
+    def _finish(payload: dict[str, Any]) -> dict[str, Any]:
+        # The response MAC has verified.  For call_tool, a nonce rejection can
+        # mean an earlier (possibly retried) attempt executed, so the outcome
+        # is unknown rather than a definite "not processed".
+        if call_tool and _nonce_rejection_is_ambiguous(payload):
+            return unknown_outcome_payload()
+        return payload
 
     dispatched = False
     try:
@@ -290,7 +348,9 @@ def request_bridge(operation: Mapping[str, Any]) -> dict[str, Any]:
             dispatched = True
             try:
                 with HTTP_OPENER.open(http_request, timeout=HTTP_TIMEOUT_SECONDS) as response:
-                    return _parse_response(response, bridge_token)
+                    return _finish(
+                        _parse_response(response, bridge_token, request_tag, response.status)
+                    )
             except urllib_error.HTTPError as response:
                 if 300 <= response.code < 400:
                     # Redirects are local transport failures, not bridge
@@ -303,10 +363,17 @@ def request_bridge(operation: Mapping[str, Any]) -> dict[str, Any]:
                 # urllib raises HTTPError for 4xx/5xx, but the bridge body can
                 # still contain a useful structured MCP error.  Decode it
                 # without using the exception's URL, reason, or text.
-                return _parse_response(response, bridge_token)
+                return _finish(
+                    _parse_response(response, bridge_token, request_tag, response.code)
+                )
     except _HTTPDeadlineExpired:
         return unknown_outcome_payload() if call_tool and dispatched else error_payload(
             "bridge_unavailable", "bridge request failed"
+        )
+    except _ResponseAuthFailed:
+        # Never surface unauthenticated remote content.
+        return unknown_outcome_payload() if call_tool and dispatched else error_payload(
+            "bridge_auth_failed", "bridge response could not be authenticated"
         )
     except _ResponseTooLarge:
         if call_tool and dispatched:
@@ -342,3 +409,168 @@ def write_json(payload: Mapping[str, Any]) -> None:
         )
     )
     sys.stdout.write("\n")
+
+
+# ---------------------------------------------------------------------------
+# IMCP-HMAC-V1 request/response authentication primitives (stdlib only).
+#
+# Request header (exact grammar, single spaces, fixed field order):
+#   Authorization: IMCP-HMAC-V1 ts=<unix seconds>, nonce=<22 chars>, tag=<64 hex>
+#     ts     canonical decimal integer (no sign, no leading zeros)
+#     nonce  unpadded url-safe base64 of 16 random bytes (22 chars)
+#     tag    lowercase hex HMAC-SHA-256 (64 chars)
+# Response header:
+#   IMCP-Response-MAC: <64 lowercase hex>
+#
+# Keys: HMAC-SHA-256(token_utf8, label) with distinct request/response labels.
+# MAC input: concatenation of length-prefixed fields (4-byte big-endian length
+# followed by the field bytes), so field boundaries are unambiguous.
+#   request : "IMCP-HMAC-V1", "request", METHOD, request-target (exact
+#             on-wire path+query), ts (ASCII decimal), nonce (ASCII),
+#             SHA-256(raw body bytes) (32 raw bytes)
+#   response: "IMCP-HMAC-V1", "response", request tag (32 raw bytes),
+#             HTTP status (ASCII decimal), SHA-256(exact response body) (32 raw)
+# ---------------------------------------------------------------------------
+
+HMAC_SCHEME = "IMCP-HMAC-V1"
+RESPONSE_MAC_HEADER = "IMCP-Response-MAC"
+HMAC_MAX_SKEW_SECONDS = 30
+HMAC_NONCE_TTL_SECONDS = 60
+_REQUEST_KEY_LABEL = b"IMCP-HMAC-V1 request key"
+_RESPONSE_KEY_LABEL = b"IMCP-HMAC-V1 response key"
+_AUTH_RE = re.compile(
+    r"IMCP-HMAC-V1 ts=(0|[1-9][0-9]{0,11}), nonce=([A-Za-z0-9_-]{22}), tag=([0-9a-f]{64})"
+)
+_SCHEME_LOOKS_SIGNED_RE = re.compile(r"\s*IMCP-HMAC-V1(?:\s|$)", re.IGNORECASE)
+_TAG_RE = re.compile(r"[0-9a-f]{64}")
+
+
+class SignatureError(ValueError):
+    """Signature rejected; the text never includes token or tag material."""
+
+
+def _field(value: bytes) -> bytes:
+    return len(value).to_bytes(4, "big") + value
+
+
+def _derive_key(token: str, label: bytes) -> bytes:
+    return hmac.new(token.encode("utf-8"), label, hashlib.sha256).digest()
+
+
+def _request_mac(token: str, method: str, target: str, timestamp: int, nonce: str, body: bytes) -> bytes:
+    message = b"".join(
+        _field(part)
+        for part in (
+            HMAC_SCHEME.encode("ascii"),
+            b"request",
+            method.encode("ascii"),
+            target.encode("utf-8"),
+            str(timestamp).encode("ascii"),
+            nonce.encode("ascii"),
+            hashlib.sha256(body).digest(),
+        )
+    )
+    return hmac.new(_derive_key(token, _REQUEST_KEY_LABEL), message, hashlib.sha256).digest()
+
+
+def new_nonce() -> str:
+    return base64.urlsafe_b64encode(secrets.token_bytes(16)).rstrip(b"=").decode("ascii")
+
+
+def is_hmac_authorization(value: str | None) -> bool:
+    """Loose detection: scheme token (any case) followed by whitespace or end.
+
+    Deliberately broader than the strict grammar so a malformed signed header
+    can never be mistaken for another scheme.
+    """
+
+    return value is not None and _SCHEME_LOOKS_SIGNED_RE.match(value) is not None
+
+
+def sign_request(
+    token: str,
+    method: str,
+    target: str,
+    body: bytes,
+    *,
+    timestamp: int | None = None,
+    nonce: str | None = None,
+) -> tuple[str, str]:
+    """Return ``(authorization_header_value, request_tag_hex)``."""
+
+    ts = int(time.time()) if timestamp is None else timestamp
+    nonce = new_nonce() if nonce is None else nonce
+    tag = _request_mac(token, method, target, ts, nonce, bytes(body)).hex()
+    header = f"{HMAC_SCHEME} ts={ts}, nonce={nonce}, tag={tag}"
+    if _AUTH_RE.fullmatch(header) is None:
+        raise SignatureError("invalid signing parameters")
+    return header, tag
+
+
+def parse_authorization(value: str) -> tuple[int, str, str]:
+    """Strictly parse a header value into ``(ts, nonce, tag_hex)``."""
+
+    match = _AUTH_RE.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
+        raise SignatureError("malformed signed authorization")
+    return int(match.group(1)), match.group(2), match.group(3)
+
+
+def verify_request(
+    token: str,
+    method: str,
+    target: str,
+    body: bytes,
+    header_value: str,
+    *,
+    now: float | None = None,
+    check_freshness: bool = True,
+) -> tuple[int, str, str]:
+    """Verify tag (constant time) then freshness; return ``(ts, nonce, tag)``.
+
+    Replay protection (nonce reservation) is the verifier's responsibility; a
+    verifier that must make freshness and reservation one atomic decision
+    passes ``check_freshness=False`` and checks the window itself.  The method
+    is case-sensitive and used exactly as given.
+    """
+
+    ts, nonce, tag = parse_authorization(header_value)
+    expected = _request_mac(token, method, target, ts, nonce, bytes(body)).hex()
+    if not hmac.compare_digest(expected.encode("ascii"), tag.encode("ascii")):
+        raise SignatureError("signature mismatch")
+    if not check_freshness:
+        return ts, nonce, tag
+    current = time.time() if now is None else now
+    if abs(current - ts) > HMAC_MAX_SKEW_SECONDS:
+        raise SignatureError("timestamp outside the allowed window")
+    return ts, nonce, tag
+
+
+def sign_response(token: str, request_tag: str, status: int, body: bytes) -> str:
+    """Return the ``IMCP-Response-MAC`` value binding request tag, status, body."""
+
+    if _TAG_RE.fullmatch(request_tag) is None:
+        raise SignatureError("invalid request tag")
+    message = b"".join(
+        _field(part)
+        for part in (
+            HMAC_SCHEME.encode("ascii"),
+            b"response",
+            bytes.fromhex(request_tag),
+            str(int(status)).encode("ascii"),
+            hashlib.sha256(bytes(body)).digest(),
+        )
+    )
+    return hmac.new(_derive_key(token, _RESPONSE_KEY_LABEL), message, hashlib.sha256).hexdigest()
+
+
+def verify_response(token: str, request_tag: str, status: int, body: bytes, mac: str | None) -> bool:
+    """Constant-time check of a response MAC; False on any malformed input."""
+
+    if not isinstance(mac, str) or _TAG_RE.fullmatch(mac) is None:
+        return False
+    try:
+        expected = sign_response(token, request_tag, status, body)
+    except SignatureError:
+        return False
+    return hmac.compare_digest(expected.encode("ascii"), mac.encode("ascii"))

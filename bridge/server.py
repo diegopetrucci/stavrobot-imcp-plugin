@@ -45,6 +45,15 @@ try:
         load_client_credential,
         open_imcp_session,
     )
+    from _bridge import (
+        HMAC_MAX_SKEW_SECONDS,
+        HMAC_NONCE_TTL_SECONDS,
+        RESPONSE_MAC_HEADER,
+        SignatureError,
+        is_hmac_authorization,
+        sign_response,
+        verify_request,
+    )
 except ModuleNotFoundError:  # pragma: no cover - only used for direct execution
     import sys
 
@@ -57,6 +66,15 @@ except ModuleNotFoundError:  # pragma: no cover - only used for direct execution
         TransportConfigurationError,
         load_client_credential,
         open_imcp_session,
+    )
+    from _bridge import (
+        HMAC_MAX_SKEW_SECONDS,
+        HMAC_NONCE_TTL_SECONDS,
+        RESPONSE_MAC_HEADER,
+        SignatureError,
+        is_hmac_authorization,
+        sign_response,
+        verify_request,
     )
 
 
@@ -189,6 +207,59 @@ class _HTTPFailure(Exception):
     status_code: int
     code: str
     message: str
+
+
+MAX_NONCE_CACHE_ENTRIES = 4096
+
+
+class NonceCache:
+    """Bounded replay cache: atomic freshness check + reserve, no live eviction.
+
+    An entry is live until BOTH its monotonic retention has elapsed and the
+    wall clock is past ``ts + skew``; a backward wall-clock step therefore
+    cannot re-admit a nonce whose timestamp would still be accepted.
+    """
+
+    FULL = "full"
+    DUPLICATE = "duplicate"
+    RESERVED = "reserved"
+    STALE = "stale"
+
+    def __init__(
+        self,
+        *,
+        ttl: float = HMAC_NONCE_TTL_SECONDS,
+        capacity: int = MAX_NONCE_CACHE_ENTRIES,
+        clock: Callable[[], float] = time.monotonic,
+        wall_clock: Callable[[], float] = time.time,
+        skew: float = HMAC_MAX_SKEW_SECONDS,
+    ) -> None:
+        self._ttl = ttl
+        self._capacity = capacity
+        self._clock = clock
+        self._wall_clock = wall_clock
+        self._skew = skew
+        self._lock = threading.Lock()
+        self._wall_floor = float("-inf")
+        # nonce -> (monotonic expiry, wall-clock expiry)
+        self._entries: dict[str, tuple[float, float]] = {}
+
+    def admit(self, nonce: str, timestamp: int) -> str:
+        with self._lock:
+            now = self._clock()
+            # Nondecreasing wall clock: a backward step can never make an
+            # already-expired timestamp fresh again after its entry is purged.
+            wall = self._wall_floor = max(self._wall_floor, self._wall_clock())
+            if abs(wall - timestamp) > self._skew:
+                return self.STALE
+            for key in [k for k, (mono, wall_exp) in self._entries.items() if mono <= now and wall > wall_exp]:
+                del self._entries[key]
+            if nonce in self._entries:
+                return self.DUPLICATE
+            if len(self._entries) >= self._capacity:
+                return self.FULL
+            self._entries[nonce] = (now + self._ttl, timestamp + self._skew)
+            return self.RESERVED
 
 
 class _SessionOnlyContext:
@@ -1468,6 +1539,7 @@ class BridgeHTTPServer(ThreadingHTTPServer):
         runtime_timeout: float | None = None,
     ) -> None:
         self.bridge_token = token
+        self.nonce_cache = NonceCache()
         self.bridge_path = _normalize_path(bridge_path)
         self.runtime = runtime
         configured_runtime_timeout = (
@@ -1485,10 +1557,12 @@ class BridgeHTTPServer(ThreadingHTTPServer):
 
 
 class BridgeRequestHandler(BaseHTTPRequestHandler):
-    """Bearer-authenticated JSON HTTP request handler."""
+    """Bearer- or IMCP-HMAC-V1-authenticated JSON HTTP request handler."""
 
     server: BridgeHTTPServer
     protocol_version = "HTTP/1.0"
+    # Tag of the verified IMCP-HMAC-V1 request being answered, if any.
+    _request_tag: str | None = None
 
     def setup(self) -> None:
         super().setup()
@@ -1508,16 +1582,25 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             return False
         return hmac.compare_digest(value.encode("utf-8"), self.server.bridge_token.encode("utf-8"))
 
-    def _read_request(self) -> dict[str, Any]:
+    def _read_body(self, *, signed: bool = False, allow_missing: bool = False) -> bytes:
+        """Read the raw, size-bounded request body exactly as sent."""
+
         if self.headers.get("Transfer-Encoding"):
             raise _HTTPFailure(
                 HTTPStatus.LENGTH_REQUIRED,
                 "invalid_request",
                 "chunked request bodies are not supported",
             )
-        content_length = self.headers.get("Content-Length")
+        lengths = self.headers.get_all("Content-Length") or []
+        if signed and len(lengths) > 1:
+            raise _HTTPFailure(HTTPStatus.BAD_REQUEST, "invalid_request", "invalid content length")
+        content_length = lengths[0] if lengths else None
         if content_length is None:
+            if allow_missing:
+                return b""
             raise _HTTPFailure(HTTPStatus.LENGTH_REQUIRED, "invalid_request", "content length is required")
+        if signed and not (content_length.isascii() and content_length.isdigit()):
+            raise _HTTPFailure(HTTPStatus.BAD_REQUEST, "invalid_request", "invalid content length")
         try:
             length = int(content_length)
         except ValueError as exc:
@@ -1529,6 +1612,10 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         body = self.rfile.read(length)
         if len(body) != length:
             raise _HTTPFailure(HTTPStatus.BAD_REQUEST, "invalid_request", "request body was incomplete")
+        return body
+
+    @staticmethod
+    def _decode_request(body: bytes) -> dict[str, Any]:
         if not body:
             raise _HTTPFailure(HTTPStatus.BAD_REQUEST, "invalid_request", "request body is required")
         try:
@@ -1538,6 +1625,52 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         if not isinstance(request, dict):
             raise _HTTPFailure(HTTPStatus.BAD_REQUEST, "invalid_request", "request body must be a JSON object")
         return request
+
+    def _read_request(self) -> dict[str, Any]:
+        return self._decode_request(self._read_body())
+
+    def _authenticate_signed(self, header: str) -> bytes:
+        """Verify an IMCP-HMAC-V1 request and reserve its nonce; return the raw body."""
+
+        # Any Transfer-Encoding field (even empty/duplicated) or a header
+        # parse defect could hide framing: reject before reading a body.
+        if self.headers.get_all("Transfer-Encoding") is not None or self.headers.defects:
+            raise _HTTPFailure(HTTPStatus.UNAUTHORIZED, "unauthorized", "authentication required")
+        # Bind the exact on-wire target, not the handler's normalized path.
+        parts = self.requestline.split(" ")
+        if len(parts) != 3 or parts[1] != self.path or not parts[1].isascii():
+            raise _HTTPFailure(HTTPStatus.UNAUTHORIZED, "unauthorized", "authentication required")
+        target = parts[1]
+        body = self._read_body(signed=True, allow_missing=self.command == "GET")
+        try:
+            ts, nonce, tag = verify_request(
+                self.server.bridge_token,
+                self.command,
+                target,
+                body,
+                header,
+                check_freshness=False,
+            )
+        except SignatureError:
+            raise _HTTPFailure(HTTPStatus.UNAUTHORIZED, "unauthorized", "authentication required") from None
+        outcome = self.server.nonce_cache.admit(nonce, ts)
+        if outcome == NonceCache.STALE:
+            raise _HTTPFailure(HTTPStatus.UNAUTHORIZED, "unauthorized", "authentication required")
+        # From here the request is authentic, so every response is signed.
+        self._request_tag = tag
+        if outcome == NonceCache.DUPLICATE:
+            raise _HTTPFailure(
+                HTTPStatus.CONFLICT,
+                "nonce_reused",
+                "nonce was already used; an earlier request with this nonce may have been processed",
+            )
+        if outcome == NonceCache.FULL:
+            raise _HTTPFailure(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                "nonce_cache_full",
+                "too many recent signed requests; this request was not processed",
+            )
+        return body
 
     def _write_payload(self, payload: Mapping[str, Any], status_code: int) -> None:
         try:
@@ -1550,6 +1683,11 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        if self._request_tag is not None:
+            self.send_header(
+                RESPONSE_MAC_HEADER,
+                sign_response(self.server.bridge_token, self._request_tag, int(status_code), body),
+            )
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
@@ -1568,13 +1706,23 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
         tool_name = "bridge"
         status = "error"
         response_status = HTTPStatus.INTERNAL_SERVER_ERROR
+        self._request_tag = None
         try:
-            if not self._authorized():
+            auth_headers = self.headers.get_all("Authorization") or []
+            signed_body: bytes | None = None
+            if auth_headers and (len(auth_headers) > 1 or self.headers.defects):
+                raise _HTTPFailure(HTTPStatus.UNAUTHORIZED, "unauthorized", "authentication required")
+            if any(is_hmac_authorization(value) for value in auth_headers):
+                # Never fall through to bearer once the signed scheme is named.
+                if len(auth_headers) != 1:
+                    raise _HTTPFailure(HTTPStatus.UNAUTHORIZED, "unauthorized", "authentication required")
+                signed_body = self._authenticate_signed(auth_headers[0])
+            elif not self._authorized():
                 raise _HTTPFailure(HTTPStatus.UNAUTHORIZED, "unauthorized", "authentication required")
             if urlsplit(self.path).path != self.server.bridge_path:
                 raise _HTTPFailure(HTTPStatus.NOT_FOUND, "not_found", "bridge path not found")
             if request is None:
-                request = self._read_request()
+                request = self._read_request() if signed_body is None else self._decode_request(signed_body)
             operation = request.get("operation")
             if operation == "call_tool" and isinstance(request.get("name"), str):
                 tool_name = request["name"]

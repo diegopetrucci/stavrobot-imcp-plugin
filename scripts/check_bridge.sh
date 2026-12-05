@@ -1,7 +1,12 @@
 #!/bin/sh
 set -eu
 
-exec python3 - <<'PY'
+REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+IMCP_BRIDGE_REPO_ROOT=$REPO_ROOT
+export IMCP_BRIDGE_REPO_ROOT
+
+exec python3 -I - <<'PY'
+import importlib.util
 import json
 import os
 import sys
@@ -11,6 +16,12 @@ from pathlib import Path
 
 BRIDGE_HOST = "127.0.0.1"
 BRIDGE_PORT = 8766
+# Test-only override (python -I ignores PYTHON* vars, not this one); the
+# production defaults above are used whenever it is unset.
+_TEST_ENDPOINT = os.environ.get("IMCP_CHECK_BRIDGE_TEST_ENDPOINT")
+if _TEST_ENDPOINT:
+    BRIDGE_HOST, _port = _TEST_ENDPOINT.rsplit(":", 1)
+    BRIDGE_PORT = int(_port)
 BRIDGE_PATH = "/bridge"
 CLIENT_SOCKET_TIMEOUT = 20
 # Keep this synchronized with bridge.server.MAX_RESPONSE_BYTES.  Read one
@@ -20,6 +31,9 @@ TOKEN_NAME = "imcp-bridge.token"
 REQUEST_BODY = json.dumps(
     {"operation": "list_tools"}, separators=(",", ":")
 ).encode("utf-8")
+
+
+RESPONSE_MAC_HEADER = "IMCP-Response-MAC"
 
 
 MANUAL_GUIDANCE = (
@@ -49,6 +63,30 @@ def _read_token() -> str:
     if not token or any(character.isspace() for character in token):
         raise ValueError("bridge token is invalid")
     return token
+
+
+def _load_bridge_module():
+    # Load the shared IMCP-HMAC-V1 primitives from the repository root without
+    # touching sys.path, so the result does not depend on the caller's cwd.
+    root = os.environ.get("IMCP_BRIDGE_REPO_ROOT")
+    if not root:
+        raise ValueError("repository root is unavailable")
+    spec = importlib.util.spec_from_file_location(
+        "_imcp_shared_bridge", Path(root) / "_bridge.py"
+    )
+    if spec is None or spec.loader is None:
+        raise ValueError("shared bridge module is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _response_mac(response):
+    headers = response.headers
+    values = headers.get_all(RESPONSE_MAC_HEADER)
+    if not values or len(values) != 1 or not isinstance(values[0], str):
+        return None
+    return values[0]
 
 
 def _is_valid_list_tools_response(status: int, body: bytes) -> bool:
@@ -81,6 +119,10 @@ def main() -> int:
     connection = None
     try:
         token = _read_token()
+        bridge = _load_bridge_module()
+        authorization, request_tag = bridge.sign_request(
+            token, "POST", BRIDGE_PATH, REQUEST_BODY
+        )
         connection = client.HTTPConnection(
             BRIDGE_HOST,
             BRIDGE_PORT,
@@ -92,7 +134,7 @@ def main() -> int:
             body=REQUEST_BODY,
             headers={
                 "Accept": "application/json",
-                "Authorization": f"Bearer {token}",
+                "Authorization": authorization,
                 "Content-Type": "application/json",
                 "Connection": "close",
             },
@@ -100,6 +142,16 @@ def main() -> int:
         response = connection.getresponse()
         response_body = response.read(MAX_RESPONSE_BYTES + 1)
         if not isinstance(response_body, bytes):
+            return _failure()
+        # Authenticate the exact bounded bytes (bound to request tag and
+        # status) before any JSON parsing.
+        if len(response_body) > MAX_RESPONSE_BYTES or not bridge.verify_response(
+            token,
+            request_tag,
+            response.status,
+            response_body,
+            _response_mac(response),
+        ):
             return _failure()
         if not _is_valid_list_tools_response(response.status, response_body):
             return _failure()

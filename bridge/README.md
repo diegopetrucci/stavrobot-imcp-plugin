@@ -50,7 +50,14 @@ before an MCP session is opened or a tool is dispatched.
 
 ## HTTP operations
 
-All requests use the configured path and `Authorization: Bearer <token>`.
+All requests use the configured path and are signed with
+`Authorization: IMCP-HMAC-V1 ts=..., nonce=..., tag=...` (keyed by the token,
+which is never sent). Only responses to valid `IMCP-HMAC-V1` requests on
+supported methods carry an `IMCP-Response-MAC` header; legacy Bearer responses,
+authentication failures, and unsupported-method responses do not. The bridge
+enforces a ±30 s window and an in-memory nonce cache (cleared on restart).
+`Authorization: Bearer <token>` is still accepted as deprecated legacy. See
+`MAINTAINING.md` and `_bridge.py` for the wire format.
 `POST` bodies are JSON objects:
 
 ```json
